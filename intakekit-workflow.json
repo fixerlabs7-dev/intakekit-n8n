@@ -1,0 +1,181 @@
+{
+  "name": "IntakeKit — AI Client Intake Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "intake",
+        "responseMode": "responseNode",
+        "options": { "rawBody": false }
+      },
+      "id": "webhook-intake",
+      "name": "Webhook — Intake submission",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            { "leftValue": "={{ $json.email }}", "rightValue": ".+@.+\\..+", "operator": { "type": "string", "operation": "regex" } },
+            { "leftValue": "={{ $json.description }}", "rightValue": 10, "operator": { "type": "number", "operation": "gte" } }
+          ]
+        }
+      },
+      "id": "validate",
+      "name": "Validate input",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://api.anthropic.com/v1/messages",
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "x-api-key", "value": "={{ $env.ANTHROPIC_API_KEY }}" },
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"model\": \"claude-haiku-4-5\", \"max_tokens\": 256, \"system\": \"You are an intake screener for a {{ $env.FIRM_INDUSTRY || 'professional services' }} firm. Classify the inquiry as qualified | unqualified | spam | wrong-fit. Return STRICT JSON only: {\\\"classification\\\": \\\"...\\\", \\\"confidence\\\": 0.0-1.0, \\\"reason\\\": \\\"<1 sentence>\\\"}.\", \"messages\": [{ \"role\": \"user\", \"content\": \"Case type: {{ $json.case_type || 'n/a' }}\\nUrgency: {{ $json.urgency || 'n/a' }}\\nDescription: {{ $json.description }}\" }] }",
+        "options": { "timeout": 15000 }
+      },
+      "id": "classify",
+      "name": "Claude — Classify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [680, 240]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $json.content?.[0]?.text || '';\nconst m = raw.match(/\\{[\\s\\S]*\\}/);\nif (!m) throw new Error('No JSON in Claude response');\nconst parsed = JSON.parse(m[0]);\nconst submission = $('Webhook — Intake submission').item.json;\nreturn [{ json: { ...submission, ...parsed } }];"
+      },
+      "id": "parse",
+      "name": "Parse classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 240]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "version": 2 },
+          "combinator": "and",
+          "conditions": [
+            { "leftValue": "={{ $json.classification }}", "rightValue": "qualified", "operator": { "type": "string", "operation": "equals" } }
+          ]
+        }
+      },
+      "id": "is-qualified",
+      "name": "Is qualified?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1120, 240]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.RESEND_FROM_EMAIL }}",
+        "toEmail": "={{ $json.email }}",
+        "subject": "=Let's schedule a call — {{ $env.FIRM_NAME }}",
+        "emailFormat": "html",
+        "html": "=<p>Hi {{ $json.name }},</p><p>Thanks for reaching out to {{ $env.FIRM_NAME }}. Please pick a time:</p><p><a href=\"{{ $env.CAL_LINK }}\">Book a call</a></p>"
+      },
+      "id": "send-email",
+      "name": "Send booking email (Resend)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [1340, 160],
+      "credentials": { "smtp": { "id": "RESEND", "name": "Resend SMTP" } }
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.CRM_WEBHOOK_URL }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"event\": \"intake.qualified\", \"name\": \"{{ $json.name }}\", \"email\": \"{{ $json.email }}\", \"phone\": \"{{ $json.phone || '' }}\", \"case_type\": \"{{ $json.case_type || '' }}\", \"description\": \"{{ $json.description }}\", \"reason\": \"{{ $json.reason }}\" }",
+        "options": { "timeout": 5000 }
+      },
+      "id": "crm-webhook",
+      "name": "POST to CRM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1340, 280]
+    },
+    {
+      "parameters": {
+        "url": "={{ $env.SLACK_WEBHOOK_URL }}",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"text\": \"🎯 New qualified intake: *{{ $json.name }}* — {{ $json.reason }}\" }"
+      },
+      "id": "slack-ping",
+      "name": "Slack ping",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1340, 400]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"ok\": true }"
+      },
+      "id": "respond-ok",
+      "name": "Respond OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"ok\": false, \"reason\": \"invalid\" }",
+        "options": { "responseCode": 400 }
+      },
+      "id": "respond-bad",
+      "name": "Respond 400",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [680, 420]
+    }
+  ],
+  "connections": {
+    "Webhook — Intake submission": { "main": [[{ "node": "Validate input", "type": "main", "index": 0 }]] },
+    "Validate input": {
+      "main": [
+        [{ "node": "Claude — Classify", "type": "main", "index": 0 }],
+        [{ "node": "Respond 400", "type": "main", "index": 0 }]
+      ]
+    },
+    "Claude — Classify": { "main": [[{ "node": "Parse classification", "type": "main", "index": 0 }]] },
+    "Parse classification": { "main": [[{ "node": "Is qualified?", "type": "main", "index": 0 }]] },
+    "Is qualified?": {
+      "main": [
+        [
+          { "node": "Send booking email (Resend)", "type": "main", "index": 0 },
+          { "node": "POST to CRM", "type": "main", "index": 0 },
+          { "node": "Slack ping", "type": "main", "index": 0 }
+        ],
+        [{ "node": "Respond OK", "type": "main", "index": 0 }]
+      ]
+    },
+    "Send booking email (Resend)": { "main": [[{ "node": "Respond OK", "type": "main", "index": 0 }]] },
+    "POST to CRM": { "main": [[{ "node": "Respond OK", "type": "main", "index": 0 }]] },
+    "Slack ping": { "main": [[{ "node": "Respond OK", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "versionId": "1",
+  "meta": {
+    "templateDescription": "IntakeKit — AI client intake automation for professional services firms. Submit a form → Claude classifies → qualified leads get an email with your Cal.com link, CRM webhook fires, Slack pings. Set ANTHROPIC_API_KEY, RESEND_FROM_EMAIL, FIRM_NAME, FIRM_INDUSTRY, CAL_LINK, CRM_WEBHOOK_URL, SLACK_WEBHOOK_URL as n8n env vars."
+  }
+}
