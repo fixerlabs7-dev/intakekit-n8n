@@ -81,4 +81,4 @@ MIT. Use it, fork it, sell services around it. Stars appreciated 🌟
 
 ## Issues / PRs
 
-[github.com/yourname/intakekit-n8n](https://github.com/yourname/intakekit-n8n)
+[github.com/fixerlabs7-dev/intakekit-n8n](https://github.com/fixerlabs7-dev/intakekit-n8n)
